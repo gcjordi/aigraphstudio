@@ -1,6 +1,9 @@
 name: CI
 
 on:
+  schedule:
+    - cron: '17 6 * * 4'
+  workflow_dispatch:
   push:
     branches:
       - main
@@ -19,6 +22,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
