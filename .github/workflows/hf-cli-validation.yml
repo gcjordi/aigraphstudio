@@ -1,0 +1,67 @@
+name: Validate hash-pinned HF CLI installation
+on:
+  push:
+    branches: [security/hf-cli-validation-20261215]
+    paths: ['.github/workflows/hf-cli-validation.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+      PIP_NO_INPUT: '1'
+      HF_HUB_OFFLINE: '1'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+    steps:
+      - name: Download the official wheels without installing them
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -c 'import sys; assert sys.version_info[:2] == (3,12)'
+          python3 -m venv "$RUNNER_TEMP/hf-cli"
+          "$RUNNER_TEMP/hf-cli/bin/python" -m pip --isolated download --index-url https://pypi.org/simple --only-binary=:all: --dest "$RUNNER_TEMP/wheels" "huggingface_hub==1.32.0"
+      - name: Verify every wheel against PyPI metadata and generate hash lock
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, re, urllib.request, zipfile
+          from email.parser import BytesParser
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"])
+          entries = []
+          for wheel in sorted((root / "wheels").glob("*.whl")):
+              with zipfile.ZipFile(wheel) as z:
+                  paths = [n for n in z.namelist() if n.endswith(".dist-info/METADATA")]
+                  assert len(paths) == 1
+                  meta = BytesParser().parsebytes(z.read(paths[0]))
+              name, version = meta["Name"], meta["Version"]
+              assert re.fullmatch(r"[A-Za-z0-9._-]+", name)
+              assert re.fullmatch(r"[A-Za-z0-9.+!_-]+", version)
+              digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+              with urllib.request.urlopen(f"https://pypi.org/pypi/{name}/{version}/json", timeout=20) as response:
+                  data = json.load(response)
+              assert any(f["filename"] == wheel.name and f["digests"]["sha256"] == digest and not f["yanked"] for f in data["urls"]), wheel.name
+              entries.append(f"{name.lower()}=={version} --hash=sha256:{digest}")
+          assert any(x.startswith("huggingface_hub==1.32.0 ") or x.startswith("huggingface-hub==1.32.0 ") for x in entries)
+          lock = "\n".join(sorted(entries)) + "\n"
+          (root / "hf-cli-requirements.txt").write_text(lock)
+          for line in sorted(entries):
+              print("HF_LOCK " + line)
+          print("HF_LOCK_SHA256 " + hashlib.sha256(lock.encode()).hexdigest())
+          PY
+      - name: Install exactly the verified wheels and test CLI offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/hf-cli/bin/python" -m pip --isolated install --no-index --find-links "$RUNNER_TEMP/wheels" --only-binary=:all: --require-hashes -r "$RUNNER_TEMP/hf-cli-requirements.txt"
+          "$RUNNER_TEMP/hf-cli/bin/python" -m pip check
+          "$RUNNER_TEMP/hf-cli/bin/python" -c 'import huggingface_hub; assert huggingface_hub.__version__ == "1.32.0"'
+          "$RUNNER_TEMP/hf-cli/bin/hf" version
+          "$RUNNER_TEMP/hf-cli/bin/hf" upload --help > "$RUNNER_TEMP/hf-upload-help.txt"
+          for flag in repo-type exclude commit-message; do
+            grep -q -- "--$flag" "$RUNNER_TEMP/hf-upload-help.txt"
+          done
+          echo "HF CLI offline installation and upload argument checks passed; no authentication or upload performed."
