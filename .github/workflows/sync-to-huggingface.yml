@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - '.github/workflows/ci.yml'
+      - '.github/workflows/sync-to-huggingface.yml'
   workflow_dispatch:
 
 permissions:
